@@ -36,3 +36,6 @@ the actual CVSS scoring may be modified at the Passim maintainers discretion.
 
 So-called "low severity" security bugs or "hardening enhancements" will be treated as normal issues
 and will be fixed as part of the next tarball release with no coordinated disclosure process.
+
+Furthermore, DoS "denial of service" crashes will not be considered as security bugs unless code
+execution or trust bypass can also be demonstrated.
