@@ -247,6 +247,96 @@ passim_common_load_input_stream_func(void)
 }
 
 static void
+passim_common_client_cooldown_func(void)
+{
+	const gint cooldown = 60;
+	const guint max_entries = 3;
+	const gint64 t0 = 1000 * G_USEC_PER_SEC;
+	const gint64 t_expired = t0 + cooldown * G_USEC_PER_SEC;
+	const gchar *addr1 = "192.168.1.1";
+	const gchar *addr2 = "192.168.1.2";
+	const gchar *hash1 = "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447";
+	const gchar *hash2 = "b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c";
+	g_autoptr(GHashTable) table =
+	    g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GError) error_repeat = NULL;
+	g_autoptr(GError) error_busy = NULL;
+
+	/* first request is allowed */
+	g_assert_true(
+	    passim_client_cooldown_check(table, addr1, hash1, t0, cooldown, max_entries, NULL));
+
+	/* repeat within the cooldown is denied */
+	g_assert_false(passim_client_cooldown_check(table,
+						    addr1,
+						    hash1,
+						    t0 + 10 * G_USEC_PER_SEC,
+						    cooldown,
+						    max_entries,
+						    &error_repeat));
+	g_assert_error(error_repeat, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+	g_assert_nonnull(strstr(error_repeat->message, addr1));
+	g_assert_nonnull(strstr(error_repeat->message, hash1));
+
+	/* the same address can request a different hash, and a different address the same hash */
+	g_assert_true(passim_client_cooldown_check(table,
+						   addr1,
+						   hash2,
+						   t0 + 10 * G_USEC_PER_SEC,
+						   cooldown,
+						   max_entries,
+						   NULL));
+	g_assert_true(passim_client_cooldown_check(table,
+						   addr2,
+						   hash1,
+						   t0 + 10 * G_USEC_PER_SEC,
+						   cooldown,
+						   max_entries,
+						   NULL));
+	g_assert_cmpuint(g_hash_table_size(table), ==, max_entries);
+
+	/* repeat after the cooldown is allowed */
+	g_assert_true(passim_client_cooldown_check(table,
+						   addr1,
+						   hash1,
+						   t_expired,
+						   cooldown,
+						   max_entries,
+						   NULL));
+
+	/* full with nothing expired, so a new pair is refused and the table does not grow */
+	g_assert_false(passim_client_cooldown_check(table,
+						    addr2,
+						    hash2,
+						    t_expired,
+						    cooldown,
+						    max_entries,
+						    &error_busy));
+	g_assert_error(error_busy, G_IO_ERROR, G_IO_ERROR_BUSY);
+	g_assert_cmpuint(g_hash_table_size(table), ==, max_entries);
+
+	/* an existing pair can still be refreshed when full */
+	g_assert_true(passim_client_cooldown_check(table,
+						   addr1,
+						   hash1,
+						   t_expired + cooldown * G_USEC_PER_SEC,
+						   cooldown,
+						   max_entries,
+						   NULL));
+	g_assert_cmpuint(g_hash_table_size(table), ==, max_entries);
+
+	/* once the other two expire they are pruned to make room, but addr1;hash1 is kept */
+	g_assert_true(passim_client_cooldown_check(table,
+						   addr2,
+						   hash2,
+						   t_expired + (cooldown + 10) * G_USEC_PER_SEC,
+						   cooldown,
+						   max_entries,
+						   NULL));
+	g_assert_cmpuint(g_hash_table_size(table), ==, 2);
+}
+
+static void
 passim_item_func(void)
 {
 	g_autoptr(PassimItem) item = passim_item_new();
@@ -788,6 +878,7 @@ main(int argc, char **argv)
 	g_test_add_func("/passim/common/mkdir-parent", passim_common_mkdir_parent_func);
 	g_test_add_func("/passim/common/file-contents", passim_common_file_contents_func);
 	g_test_add_func("/passim/common/load-input-stream", passim_common_load_input_stream_func);
+	g_test_add_func("/passim/common/client-cooldown", passim_common_client_cooldown_func);
 	g_test_add_func("/passim/item", passim_item_func);
 	g_test_add_func("/passim/item/flags", passim_item_flags_func);
 	g_test_add_func("/passim/item/flag-string", passim_item_flag_string_func);

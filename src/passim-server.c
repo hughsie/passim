@@ -17,6 +17,9 @@
 #include "passim-common.h"
 #include "passim-gnutls.h"
 
+/* each entry is an address;hash pair, so this is not a limit on the number of clients */
+#define PASSIM_SERVER_CLIENT_COOLDOWNS_MAX 4096
+
 typedef enum {
 	PASSIM_SERVER_PATH_IDX_LOCALSTATEDIR,
 	PASSIM_SERVER_PATH_IDX_SYSCONFDIR,
@@ -968,31 +971,13 @@ passim_server_check_client_cooldown(PassimServer *self,
 				    const gchar *hash,
 				    GError **error)
 {
-	gint64 *ts;
-	gint64 now = g_get_monotonic_time();
-	g_autofree gchar *key = g_strdup_printf("%s;%s", addr, hash);
-
-	/* already exists? */
-	ts = g_hash_table_lookup(self->client_cooldowns, key);
-	if (ts != NULL) {
-		gint64 delta = (now - *ts) / G_USEC_PER_SEC;
-		if (delta < passim_config_get_cooldown(self->kf)) {
-			g_set_error(error,
-				    G_IO_ERROR,
-				    G_IO_ERROR_PERMISSION_DENIED,
-				    "%s already requested %s only %u seconds ago",
-				    addr,
-				    hash,
-				    (guint)delta);
-			return FALSE;
-		}
-	}
-
-	/* update or add */
-	ts = g_new0(gint64, 1);
-	*ts = now;
-	g_hash_table_insert(self->client_cooldowns, g_steal_pointer(&key), ts);
-	return TRUE;
+	return passim_client_cooldown_check(self->client_cooldowns,
+					    addr,
+					    hash,
+					    g_get_monotonic_time(),
+					    passim_config_get_cooldown(self->kf),
+					    PASSIM_SERVER_CLIENT_COOLDOWNS_MAX,
+					    error);
 }
 
 static void
@@ -1118,17 +1103,6 @@ passim_server_handler_cb(SoupServer *server,
 		return;
 	}
 
-	/* limit the number of times the same client can request the same file */
-	if (!is_loopback) {
-		if (!passim_server_check_client_cooldown(self, inet_addrstr, hash, &error_local)) {
-			passim_server_msg_send_error(self,
-						     msg,
-						     SOUP_STATUS_FORBIDDEN,
-						     error_local->message);
-			return;
-		}
-	}
-
 	/* already exists locally */
 	item = g_hash_table_lookup(self->items, hash);
 	if (item != NULL && allow_localhost) {
@@ -1136,6 +1110,20 @@ passim_server_handler_cb(SoupServer *server,
 		g_autoptr(GString) event_msg = g_string_new(NULL);
 		if (passim_item_has_flag(item, PASSIM_ITEM_FLAG_DISABLED)) {
 			passim_server_msg_send_error(self, msg, SOUP_STATUS_LOCKED, NULL);
+			return;
+		}
+
+		/* limit the number of times the same client can request the same file -- only
+		 * done for items we have so that unknown hashes cannot fill the table */
+		if (!is_loopback &&
+		    !passim_server_check_client_cooldown(self, inet_addrstr, hash, &error_local)) {
+			passim_server_msg_send_error(
+			    self,
+			    msg,
+			    g_error_matches(error_local, G_IO_ERROR, G_IO_ERROR_BUSY)
+				? SOUP_STATUS_SERVICE_UNAVAILABLE
+				: SOUP_STATUS_FORBIDDEN,
+			    error_local->message);
 			return;
 		}
 		if (!passim_server_msg_send_item(self, msg, item))
