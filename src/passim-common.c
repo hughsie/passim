@@ -328,7 +328,7 @@ passim_load_input_stream(GInputStream *stream, gsize count, GError **error)
 			return NULL;
 		}
 	}
-	return g_bytes_new(buf->data, buf->len);
+	return g_byte_array_free_to_bytes(g_steal_pointer(&buf));
 }
 
 gchar *
