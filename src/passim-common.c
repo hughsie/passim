@@ -370,3 +370,87 @@ passim_file_get_contents(const gchar *filename, GError **error)
 	g_debug("reading %s with %" G_GSIZE_FORMAT " bytes", filename, len);
 	return g_bytes_new_take(data, len);
 }
+
+static void
+passim_client_cooldown_prune(GHashTable *table, gint64 now, gint cooldown)
+{
+	GHashTableIter iter;
+	gint64 *ts;
+
+	g_hash_table_iter_init(&iter, table);
+	while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&ts)) {
+		if ((now - *ts) / G_USEC_PER_SEC >= cooldown)
+			g_hash_table_iter_remove(&iter);
+	}
+}
+
+/**
+ * passim_client_cooldown_check:
+ * @table: (element-type utf8 gint64): key to monotonic time in microseconds
+ * @addr: the client address
+ * @hash: the requested item hash
+ * @now: the monotonic time in microseconds
+ * @cooldown: the cooldown in seconds
+ * @max_entries: the maximum number of entries @table may hold
+ * @error: (nullable): optional return location for an error
+ *
+ * Checks if @addr requested @hash within the cooldown period, and records it if not.
+ *
+ * Returns: %TRUE if the request is allowed
+ **/
+gboolean
+passim_client_cooldown_check(GHashTable *table,
+			     const gchar *addr,
+			     const gchar *hash,
+			     gint64 now,
+			     gint cooldown,
+			     guint max_entries,
+			     GError **error)
+{
+	gint64 *ts;
+	g_autofree gchar *key = NULL;
+
+	g_return_val_if_fail(table != NULL, FALSE);
+	g_return_val_if_fail(addr != NULL, FALSE);
+	g_return_val_if_fail(hash != NULL, FALSE);
+	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+
+	/* already exists? */
+	key = g_strdup_printf("%s;%s", addr, hash);
+	ts = g_hash_table_lookup(table, key);
+	if (ts != NULL) {
+		gint64 delta = (now - *ts) / G_USEC_PER_SEC;
+		if (delta < cooldown) {
+			g_set_error(error,
+				    G_IO_ERROR,
+				    G_IO_ERROR_PERMISSION_DENIED,
+				    "%s already requested %s only %u seconds ago",
+				    addr,
+				    hash,
+				    (guint)delta);
+			return FALSE;
+		}
+		*ts = now;
+		return TRUE;
+	}
+
+	/* do not allow the table to grow without limit; evicting the oldest entry would let a
+	 * client reset its own cooldown, so prune expired entries and then refuse if still full */
+	if (g_hash_table_size(table) >= max_entries) {
+		passim_client_cooldown_prune(table, now, cooldown);
+		if (g_hash_table_size(table) >= max_entries) {
+			g_set_error(error,
+				    G_IO_ERROR,
+				    G_IO_ERROR_BUSY,
+				    "too many clients, cannot track %s",
+				    addr);
+			return FALSE;
+		}
+	}
+
+	/* add */
+	ts = g_new0(gint64, 1);
+	*ts = now;
+	g_hash_table_insert(table, g_steal_pointer(&key), ts);
+	return TRUE;
+}

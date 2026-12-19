@@ -52,3 +52,11 @@ gboolean
 passim_file_set_contents(const gchar *filename, GBytes *bytes, GError **error);
 GBytes *
 passim_file_get_contents(const gchar *filename, GError **error);
+gboolean
+passim_client_cooldown_check(GHashTable *table,
+			     const gchar *addr,
+			     const gchar *hash,
+			     gint64 now,
+			     gint cooldown,
+			     guint max_entries,
+			     GError **error);
